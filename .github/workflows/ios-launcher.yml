@@ -7,7 +7,7 @@ on:
 
 jobs:
   launcher:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -15,8 +15,8 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_15.4.app || sudo xcode-select -s /Applications/Xcode.app
+      - name: Xcode version
+        run: xcodebuild -version
 
       - name: Cache OpenSSL
         id: ossl
