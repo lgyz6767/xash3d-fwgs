@@ -32,10 +32,12 @@ jobs:
         run: |
           set -e
           if [ ! -f 3rdparty/openssl/Configure ]; then
-            git submodule update --init --depth 1 3rdparty/openssl || {
-              rm -rf 3rdparty/openssl
-              git clone --depth 1 https://github.com/openssl/openssl 3rdparty/openssl
-            }
+            git -c submodule."3rdparty/openssl".update=checkout \
+                submodule update --init --depth 1 3rdparty/openssl || true
+          fi
+          if [ ! -f 3rdparty/openssl/Configure ]; then
+            rm -rf 3rdparty/openssl
+            git clone --depth 1 https://github.com/openssl/openssl 3rdparty/openssl
           fi
           ls 3rdparty/openssl/Configure
 
