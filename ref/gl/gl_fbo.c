@@ -213,6 +213,15 @@ called at frame start, creates, resizes or frees render targets
 to match r_scene_scale and MSAA settings, binds the screen target
 ================
 */
+// ES3 has framebuffer objects in core, and the GLES table always fills in the
+// OES entry points there; relying on GL_Support( GL_FRAMEBUFFER_OBJECT_EXT )
+// alone silently disabled the scene target (and therefore the whole post chain)
+// on contexts that don't advertise the extension string.
+static qboolean GL_FBOAvailable( void )
+{
+	return GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ) || glConfig.version_major >= 3;
+}
+
 void GL_CheckRenderTargets( void )
 {
 	int width, height;
@@ -227,12 +236,20 @@ void GL_CheckRenderTargets( void )
 		ClearBits( r_scene_scale.flags, FCVAR_CHANGED );
 		tr.targets.failed = false;
 
-		if( wanted && !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ))
+		if( wanted && !GL_FBOAvailable( ))
 			gEngfuncs.Con_Printf( S_WARN "r_scene_scale requires framebuffer objects, which are not supported\n" );
 	}
 
-	if( !wanted || !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ))
+	if( !wanted || !GL_FBOAvailable( ))
 	{
+		static qboolean reported;
+		if( !reported )
+		{
+			reported = true;
+			gEngfuncs.Con_Printf( S_WARN "r_scene_scale/post: targets off (wanted %d, fbo %d, GL %d.%d, customshader %.0f)\n",
+				wanted, GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ), glConfig.version_major, glConfig.version_minor,
+				gEngfuncs.pfnGetCvarFloat( "customshader" ));
+		}
 		GL_FreeRenderTargets();
 		return;
 	}

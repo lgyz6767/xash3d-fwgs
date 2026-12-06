@@ -219,10 +219,14 @@ static void V_UpdateFlashlight( void )
 	VectorMA( dl->origin, 10.0f, forward, dl->origin );
 	dl->origin[2] += 4.0f;
 
-	dl->radius = 720.0f;
-	dl->color.r = 1.0f;
-	dl->color.g = 0.96f;
-	dl->color.b = 0.86f;
+	dl->radius = 620.0f;
+	// dlight_t::color is uint8 0..255, not 0..1 -- writing floats here truncated
+	// to 1/0/0 and painted a red blob around the player
+	dl->color.r = 255;
+	dl->color.g = 249;
+	dl->color.b = 232;
+	dl->minlight = 0.0f;
+	dl->dark = false;
 	dl->die = cl.time + 0.2f;
 	dl->decay = 0.0f;
 }

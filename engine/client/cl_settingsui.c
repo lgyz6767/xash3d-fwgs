@@ -22,26 +22,28 @@ typedef struct
 	rowkind_t   kind;
 	const char *cvar;    // engine cvar name driven by this row
 	float       step;    // +/- step for ROW_STEP
+	float       min;     // lower clamp for ROW_STEP (negative allowed when < 0)
 } row_t;
 
 static row_t s_rows[] =
 {
-	{ "Viewmodel Sway",   ROW_TOGGLE, "viewmodelswayios",       0.0f },
-	{ "  Sway Amount",    ROW_STEP,   "viewmodelswayios_scale", 0.1f },
-	{ "  Sway Return",    ROW_STEP,   "viewmodelswayios_speed", 1.0f },
-	{ "PostProcess",      ROW_TOGGLE, "customshader",           0.0f },
-	{ "  SSAO",           ROW_TOGGLE, "post_ssao",              0.0f },
-	{ "  SSAO Strength",  ROW_STEP,   "post_ssao_strength",     0.1f },
-	{ "  SSAO Radius",    ROW_STEP,   "post_ssao_radius",       0.005f },
-	{ "  Bloom",          ROW_TOGGLE, "post_bloom",             0.0f },
-	{ "  Bloom Strength", ROW_STEP,   "post_bloom_strength",    0.1f },
-	{ "  FXAA",           ROW_TOGGLE, "post_fxaa",              0.0f },
-	{ "  Pseudo Normal",  ROW_TOGGLE, "post_pseudonormal",      0.0f },
-	{ "  SSR",            ROW_TOGGLE, "post_ssr",               0.0f },
-	{ "  SSR Strength",   ROW_STEP,   "post_ssr_strength",      0.1f },
-	{ "Flashlight",       ROW_TOGGLE, "flashlight",             0.0f },
-	{ "Water Reflect",    ROW_TOGGLE, "r_water_reflect",        0.0f },
-	{ "Close",            ROW_CLOSE,  NULL,                     0.0f },
+	{ "Viewmodel Sway",   ROW_TOGGLE, "viewmodelswayios",       0.0f,   0.0f },
+	// negative amount = weapon lags the other way, so clamp at -3 instead of 0
+	{ "  Sway Amount",    ROW_STEP,   "viewmodelswayios_scale", 0.1f,  -3.0f },
+	{ "  Sway Return",    ROW_STEP,   "viewmodelswayios_speed", 1.0f,   1.0f },
+	{ "PostProcess",      ROW_TOGGLE, "customshader",           0.0f,   0.0f },
+	{ "  SSAO",           ROW_TOGGLE, "post_ssao",              0.0f,   0.0f },
+	{ "  SSAO Strength",  ROW_STEP,   "post_ssao_strength",     0.1f,   0.0f },
+	{ "  SSAO Radius",    ROW_STEP,   "post_ssao_radius",       0.005f, 0.002f },
+	{ "  Bloom",          ROW_TOGGLE, "post_bloom",             0.0f,   0.0f },
+	{ "  Bloom Strength", ROW_STEP,   "post_bloom_strength",    0.1f,   0.0f },
+	{ "  FXAA",           ROW_TOGGLE, "post_fxaa",              0.0f,   0.0f },
+	{ "  Pseudo Normal",  ROW_TOGGLE, "post_pseudonormal",      0.0f,   0.0f },
+	{ "  SSR",            ROW_TOGGLE, "post_ssr",               0.0f,   0.0f },
+	{ "  SSR Strength",   ROW_STEP,   "post_ssr_strength",      0.1f,   0.0f },
+	{ "Flashlight",       ROW_TOGGLE, "flashlight",             0.0f,   0.0f },
+	{ "Water Reflect",    ROW_TOGGLE, "r_water_reflect",        0.0f,   0.0f },
+	{ "Close",            ROW_CLOSE,  NULL,                     0.0f,   0.0f },
 };
 
 #define NUM_ROWS  (int)( sizeof( s_rows ) / sizeof( s_rows[0] ))
@@ -177,7 +179,7 @@ qboolean UI_SettingsTouch( float x, float y )
 				v -= s_rows[i].step;      // -
 			else
 				return false;
-			if( v < 0.0f ) v = 0.0f;
+			if( v < s_rows[i].min ) v = s_rows[i].min;
 			Cvar_SetValue( s_rows[i].cvar, v );
 			return true;
 		}

@@ -383,13 +383,9 @@ void GL_InitPostProcessing( void )
 		return;
 	g_post_init = true;
 
-	gEngfuncs.Cvar_RegisterVariable( &post_ssao );
-	gEngfuncs.Cvar_RegisterVariable( &post_pseudonormal );
-	gEngfuncs.Cvar_RegisterVariable( &post_bloom );
-	gEngfuncs.Cvar_RegisterVariable( &post_fxaa );
-	gEngfuncs.Cvar_RegisterVariable( &post_bloom_strength );
-	gEngfuncs.Cvar_RegisterVariable( &post_ssao_strength );
-	gEngfuncs.Cvar_RegisterVariable( &post_ssao_radius );
+	// the post_* cvars are created engine-side in V_InitPostSettings() so they always
+	// exist; registering the ref's local copies here would fight that (and silently
+	// reset panel changes), so all reads go through pfnGetCvarFloat() by name.
 
 	g_prog_ssao   = Post_Create( g_ssao_frag );
 	g_prog_blur   = Post_Create( g_blur_frag );
@@ -408,7 +404,9 @@ void GL_InitPostProcessing( void )
 	else
 	{
 		g_post_supported = true;
-		gEngfuncs.Con_Reportf( "gl_post: custom shaders ready (SSAO/Bloom/FXAA)\n" );
+		gEngfuncs.Con_Reportf( "gl_post: ready (GL %d.%d, ssao %d bloom %d fxaa %d ssr %d)\n",
+			glConfig.version_major, glConfig.version_minor,
+			g_prog_ssao.prog != 0, g_prog_bright.prog != 0, g_prog_fxaa.prog != 0, g_prog_ssr.prog != 0 );
 	}
 }
 
@@ -660,7 +658,11 @@ static void GL_RunPostEffects( void )
 qboolean GL_RunPostIfEnabled( void )
 {
 	if( gEngfuncs.pfnGetCvarFloat( "customshader" ) == 0.0f )
+	{
+		static qboolean warned;
+		if( !warned ) { warned = true; gEngfuncs.Con_Printf( S_WARN "gl_post: customshader is 0, post chain off\n" ); }
 		return false;
+	}
 
 	if( !g_post_init )
 		GL_InitPostProcessing( );
