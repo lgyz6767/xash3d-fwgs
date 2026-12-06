@@ -89,6 +89,13 @@ static post_prog_t	g_prog_fxaa;
 static post_prog_t	g_prog_copy;
 static post_prog_t	g_prog_ssr;
 
+// ES2 core has no vertex array objects (they are an OES extension that Xash only
+// maps when the context advertises it). Using pglBindVertexArray there is a call
+// through a NULL pointer -> instant crash on the first post pass, so fall back to
+// a plain VBO + attrib pointer setup.
+static qboolean g_post_vao = false;
+static GLuint   g_post_vbo = 0;
+
 // dumps every gate the chain has to pass; called once at first frame and again
 // whenever customshader is toggled, so the console always tells us where it died
 static void Post_DumpState( const char *why )
@@ -285,33 +292,42 @@ static const char *g_ssao_frag =
 	POST_GLSL_HEADER_FRAG
 	"uniform sampler2D depth; uniform sampler2D color;\n"
 	"uniform vec2 invSize; uniform float strength; uniform float radius;\n"
+	"uniform vec2 tanHalf; uniform float zNear; uniform float zFar;\n"
 	"varying vec2 vUv;\n"
-	"vec3 fakeNormal( float d ) {\n"
-	"  float dzdx = ( texture2D( depth, vUv + vec2( invSize.x, 0.0 ) ).r - texture2D( depth, vUv - vec2( invSize.x, 0.0 ) ).r ) * 0.5;\n"
-	"  float dzdy = ( texture2D( depth, vUv + vec2( 0.0, invSize.y ) ).r - texture2D( depth, vUv - vec2( 0.0, invSize.y ) ).r ) * 0.5;\n"
-	"  vec3 n = normalize( vec3( -dzdx * 24.0, -dzdy * 24.0, 1.0 ) );\n"
-	"  return n * 0.5 + 0.5;\n"
+	"float linDepth( vec2 uv ) {\n"
+	"  float d = texture2D( depth, uv ).r;\n"
+	"  float z = d * 2.0 - 1.0;\n"
+	"  return ( 2.0 * zNear * zFar ) / ( zFar + zNear - z * ( zFar - zNear ) );\n"
+	"}\n"
+	"vec3 viewPos( vec2 uv ) {\n"
+	"  float ld = linDepth( uv );\n"
+	"  vec2 n = uv * 2.0 - 1.0;\n"
+	"  return vec3( n.x * tanHalf.x * ld, n.y * tanHalf.y * ld, -ld );\n"
 	"}\n"
 	"void main() {\n"
-	"  float d = texture2D( depth, vUv ).r;\n"
-	"  vec3 n = fakeNormal( d );\n"
+	"  vec3 c = texture2D( color, vUv ).rgb;\n"
+	"  float d0 = texture2D( depth, vUv ).r;\n"
+	"  if( d0 > 0.99999 ) { gl_FragColor = vec4( c, 1.0 ); return; }\n"
+	"  vec3 P  = viewPos( vUv );\n"
+	"  vec3 Px = viewPos( vUv + vec2( invSize.x, 0.0 ) );\n"
+	"  vec3 Py = viewPos( vUv + vec2( 0.0, invSize.y ) );\n"
+	"  vec3 N  = normalize( cross( Px - P, Py - P ) );\n"
+	"  float rad = max( radius * 60.0, 0.5 );\n"
 	"  float occ = 0.0;\n"
-	"  float off[12];\n"
-	"  off[0]=0.0625; off[1]=0.1250; off[2]=0.1875; off[3]=0.2500;\n"
-	"  off[4]=0.0625; off[5]=0.1250; off[6]=0.1875; off[7]=0.2500;\n"
-	"  off[8]=0.0625; off[9]=0.1250; off[10]=0.1875; off[11]=0.2500;\n"
 	"  for( int i = 0; i < 12; i++ ) {\n"
-	"    float ang = 3.14159265 * ( float( i ) / 6.0 );\n"
-	"    vec2 dirv = vec2( cos( ang ), sin( ang ) );\n"
-	"    vec2 tap = vUv + dirv * off[i] * radius;\n"
-	"    float d2 = texture2D( depth, tap ).r;\n"
-	"    float diff = d - d2;\n"
-	"    float w = step( 0.0005, abs( diff ) ) * ( 1.0 - smoothstep( 0.0, radius, abs( diff ) ) );\n"
-	"    vec3 s = normalize( vec3( dirv * off[i] * radius, abs( diff ) * 12.0 ) );\n"
-	"    occ += w * max( dot( s, n ), 0.0 );\n"
+	"    float fi = float( i );\n"
+	"    float ang = 2.399963 * fi;\n"
+	"    float rr = 0.25 + 0.75 * sqrt( ( fi + 0.5 ) / 12.0 );\n"
+	"    vec2 tap = vUv + vec2( cos( ang ), sin( ang ) ) * ( radius * rr );\n"
+	"    vec3 Q = viewPos( tap );\n"
+	"    vec3 v = Q - P;\n"
+	"    float dist = length( v );\n"
+	"    float range = 1.0 - smoothstep( 0.0, rad, dist );\n"
+	"    float ndv = max( 0.0, dot( N, v / max( dist, 0.001 ) ) - 0.15 );\n"
+	"    occ += range * ndv;\n"
 	"  }\n"
-	"  occ = 1.0 - occ * strength * ( 1.0 / 12.0 );\n"
-	"  gl_FragColor = vec4( texture2D( color, vUv ).rgb * clamp( occ, 0.0, 1.0 ), 1.0 );\n"
+	"  occ = clamp( occ * ( 1.0 / 12.0 ) * strength * 2.5, 0.0, 1.0 );\n"
+	"  gl_FragColor = vec4( c * ( 1.0 - occ ), 1.0 );\n"
 	"}\n";
 
 static GLhandleARB Post_CompileShader( GLenum type, const char *src )
@@ -397,15 +413,24 @@ static post_prog_t Post_Create( const char *frag )
 	else
 	{
 		// fullscreen triangle (positions only), aPos is bound to location 0 pre-link
-		pglGenVertexArrays( 1, &pp.vao );
-		pglGenBuffersARB( 1, &pp.vbo );
-		pglBindVertexArray( pp.vao );
-		pglBindBufferARB( GL_ARRAY_BUFFER_ARB, pp.vbo );
-		pglBufferDataARB( GL_ARRAY_BUFFER_ARB, sizeof( tri ), tri, GL_STATIC_DRAW_ARB );
-		pglVertexAttribPointerARB( 0, 2, GL_FLOAT, GL_FALSE, 0, 0 );
-		pglEnableVertexAttribArrayARB( 0 );
-		pglBindVertexArray( 0 );
-		pglBindBufferARB( GL_ARRAY_BUFFER_ARB, 0 );
+		if( !g_post_vbo )
+		{
+			pglGenBuffersARB( 1, &g_post_vbo );
+			pglBindBufferARB( GL_ARRAY_BUFFER_ARB, g_post_vbo );
+			pglBufferDataARB( GL_ARRAY_BUFFER_ARB, sizeof( tri ), tri, GL_STATIC_DRAW_ARB );
+			pglBindBufferARB( GL_ARRAY_BUFFER_ARB, 0 );
+		}
+
+		if( g_post_vao )
+		{
+			pglGenVertexArrays( 1, &pp.vao );
+			pglBindVertexArray( pp.vao );
+			pglBindBufferARB( GL_ARRAY_BUFFER_ARB, g_post_vbo );
+			pglVertexAttribPointerARB( 0, 2, GL_FLOAT, GL_FALSE, 0, 0 );
+			pglEnableVertexAttribArrayARB( 0 );
+			pglBindVertexArray( 0 );
+			pglBindBufferARB( GL_ARRAY_BUFFER_ARB, 0 );
+		}
 	}
 
 	return pp;
@@ -434,15 +459,38 @@ static void Post_SetRenderState( void )
 	pglDepthMask( GL_FALSE );
 }
 
+static void Post_BindTri( const post_prog_t *pp )
+{
+	if( g_post_vao )
+	{
+		pglBindVertexArray( pp->vao );
+		return;
+	}
+	pglBindBufferARB( GL_ARRAY_BUFFER_ARB, g_post_vbo );
+	pglVertexAttribPointerARB( 0, 2, GL_FLOAT, GL_FALSE, 0, 0 );
+	pglEnableVertexAttribArrayARB( 0 );
+}
+
+static void Post_ReleaseTri( void )
+{
+	if( g_post_vao )
+	{
+		pglBindVertexArray( 0 );
+		return;
+	}
+	pglDisableVertexAttribArrayARB( 0 );
+	pglBindBufferARB( GL_ARRAY_BUFFER_ARB, 0 );
+}
+
 static void Post_Draw( const post_prog_t *pp, GLuint dstFbo, int w, int h )
 {
 	pglBindFramebuffer( GL_FRAMEBUFFER, dstFbo );
 	pglViewport( 0, 0, w, h );
 	Post_SetRenderState();
 	pglUseProgramObjectARB( pp->prog );
-	pglBindVertexArray( pp->vao );
+	Post_BindTri( pp );
 	pglDrawArrays( GL_TRIANGLES, 0, 3 );
-	pglBindVertexArray( 0 );
+	Post_ReleaseTri();
 	pglUseProgramObjectARB( 0 );
 }
 
@@ -455,6 +503,8 @@ void GL_InitPostProcessing( void )
 	// the post_* cvars are created engine-side in V_InitPostSettings() so they always
 	// exist; registering the ref's local copies here would fight that (and silently
 	// reset panel changes), so all reads go through pfnGetCvarFloat() by name.
+
+	g_post_vao = GL_Support( GL_ARB_VERTEX_ARRAY_OBJECT_EXT );
 
 	g_prog_ssao   = Post_Create( g_ssao_frag );
 	g_prog_blur   = Post_Create( g_blur_frag );
@@ -487,7 +537,19 @@ static GLuint g_depthCopyTex = 0;
 static GLuint g_depthCopyFbo = 0;
 static int g_depthCopyW = 0, g_depthCopyH = 0;
 
+static qboolean Post_UpdateDepthCopy_( int w, int h );
+
 static qboolean Post_UpdateDepthCopy( int w, int h )
+{
+	// depth copy is done with a framebuffer blit; without the extension the
+	// pointer would be NULL, so just declare the depth-dependent passes unavailable
+	if( !GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+		return false;
+
+	return Post_UpdateDepthCopy_( w, h );
+}
+
+static qboolean Post_UpdateDepthCopy_( int w, int h )
 {
 	if( g_depthCopyW == w && g_depthCopyH == h && g_depthCopyTex )
 		return true;
@@ -582,6 +644,17 @@ static void GL_RunPostEffects( void )
 	{
 		GLint loc;
 		pglUseProgramObjectARB( g_prog_ssao.prog );
+	{
+		GLint l;
+		float znear = gEngfuncs.pfnGetCvarFloat( "r_znear" );
+		if( znear <= 0.0f ) znear = 4.0f;
+		l = pglGetUniformLocationARB( g_prog_ssao.prog, "tanHalf" );
+		if( l >= 0 ) pglUniform2fARB( l, tan( DEG2RAD( RI.rvp.fov_x ) * 0.5f ), tan( DEG2RAD( RI.rvp.fov_y ) * 0.5f ));
+		l = pglGetUniformLocationARB( g_prog_ssao.prog, "zNear" );
+		if( l >= 0 ) pglUniform1fARB( l, znear );
+		l = pglGetUniformLocationARB( g_prog_ssao.prog, "zFar" );
+		if( l >= 0 ) pglUniform1fARB( l, RI.farClip > 0.0f ? RI.farClip : 4096.0f );
+	}
 		loc = pglGetUniformLocationARB( g_prog_ssao.prog, "invSize" );
 		if( loc >= 0 ) pglUniform2fARB( loc, 1.0f / sw, 1.0f / sh );
 		loc = pglGetUniformLocationARB( g_prog_ssao.prog, "strength" );
@@ -590,12 +663,12 @@ static void GL_RunPostEffects( void )
 		if( loc >= 0 ) pglUniform1fARB( loc, gEngfuncs.pfnGetCvarFloat( "post_ssao_radius" ) );
 		Post_SetTex( &g_prog_ssao, "depth", g_depthCopyTex, 0 );
 		Post_SetTex( &g_prog_ssao, "color", scene->texnum, 1 );
-		pglBindVertexArray( g_prog_ssao.vao );
+		Post_BindTri( &g_prog_ssao );
 		Post_SetRenderState();
 		pglBindFramebuffer( GL_FRAMEBUFFER, postA.fbo );
 		pglViewport( 0, 0, sw, sh );
 		pglDrawArrays( GL_TRIANGLES, 0, 3 );
-		pglBindVertexArray( 0 );
+		Post_ReleaseTri();
 		pglUseProgramObjectARB( 0 );
 		srcTex = postA.texnum;
 	}
@@ -638,12 +711,12 @@ static void GL_RunPostEffects( void )
 		if( loc >= 0 ) pglUniform1fARB( loc, gEngfuncs.pfnGetCvarFloat( "post_ssr_steps" ));
 		Post_SetTex( &g_prog_ssr, "depth", g_depthCopyTex, 0 );
 		Post_SetTex( &g_prog_ssr, "color", srcTex, 1 );
-		pglBindVertexArray( g_prog_ssr.vao );
+		Post_BindTri( &g_prog_ssr );
 		Post_SetRenderState();
 		pglBindFramebuffer( GL_FRAMEBUFFER, postD.fbo );
 		pglViewport( 0, 0, sw, sh );
 		pglDrawArrays( GL_TRIANGLES, 0, 3 );
-		pglBindVertexArray( 0 );
+		Post_ReleaseTri();
 		pglUseProgramObjectARB( 0 );
 		srcTex = postD.texnum;
 	}
@@ -657,12 +730,12 @@ static void GL_RunPostEffects( void )
 		loc = pglGetUniformLocationARB( g_prog_bright.prog, "strength" );
 		if( loc >= 0 ) pglUniform1fARB( loc, gEngfuncs.pfnGetCvarFloat( "post_bloom_strength" ) );
 		Post_SetTex( &g_prog_bright, "tex", srcTex, 0 );
-		pglBindVertexArray( g_prog_bright.vao );
+		Post_BindTri( &g_prog_bright );
 		Post_SetRenderState();
 		pglBindFramebuffer( GL_FRAMEBUFFER, postB.fbo );
 		pglViewport( 0, 0, sw, sh );
 		pglDrawArrays( GL_TRIANGLES, 0, 3 );
-		pglBindVertexArray( 0 );
+		Post_ReleaseTri();
 		pglUseProgramObjectARB( 0 );
 
 		// preserve the un-bloomed base into postC (composite can't read postA while writing it)
@@ -676,23 +749,23 @@ static void GL_RunPostEffects( void )
 		loc = pglGetUniformLocationARB( g_prog_blur.prog, "invSize" );
 		if( loc >= 0 ) pglUniform2fARB( loc, 1.0f / sw, 1.0f / sh );
 		Post_SetTex( &g_prog_blur, "tex", postB.texnum, 0 );
-		pglBindVertexArray( g_prog_blur.vao );
+		Post_BindTri( &g_prog_blur );
 		Post_SetRenderState();
 		pglBindFramebuffer( GL_FRAMEBUFFER, postA.fbo );
 		pglViewport( 0, 0, sw, sh );
 		pglDrawArrays( GL_TRIANGLES, 0, 3 );
-		pglBindVertexArray( 0 );
+		Post_ReleaseTri();
 
 		// blur Y: postA -> postB
 		loc = pglGetUniformLocationARB( g_prog_blur.prog, "dir" );
 		if( loc >= 0 ) pglUniform2fARB( loc, 0.0f, 1.0f );
 		Post_SetTex( &g_prog_blur, "tex", postA.texnum, 0 );
-		pglBindVertexArray( g_prog_blur.vao );
+		Post_BindTri( &g_prog_blur );
 		Post_SetRenderState();
 		pglBindFramebuffer( GL_FRAMEBUFFER, postB.fbo );
 		pglViewport( 0, 0, sw, sh );
 		pglDrawArrays( GL_TRIANGLES, 0, 3 );
-		pglBindVertexArray( 0 );
+		Post_ReleaseTri();
 		pglUseProgramObjectARB( 0 );
 
 		// composite: base(src) + glow(postB) -> postA
@@ -701,12 +774,12 @@ static void GL_RunPostEffects( void )
 		if( loc >= 0 ) pglUniform1fARB( loc, gEngfuncs.pfnGetCvarFloat( "post_bloom_strength" ) );
 		Post_SetTex( &g_prog_final, "base", postC.texnum, 0 );
 		Post_SetTex( &g_prog_final, "glow", postB.texnum, 1 );
-		pglBindVertexArray( g_prog_final.vao );
+		Post_BindTri( &g_prog_final );
 		Post_SetRenderState();
 		pglBindFramebuffer( GL_FRAMEBUFFER, postA.fbo );
 		pglViewport( 0, 0, sw, sh );
 		pglDrawArrays( GL_TRIANGLES, 0, 3 );
-		pglBindVertexArray( 0 );
+		Post_ReleaseTri();
 		pglUseProgramObjectARB( 0 );
 		srcTex = postA.texnum;
 	}
