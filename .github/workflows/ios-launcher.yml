@@ -46,8 +46,11 @@ jobs:
         run: |
           set -e
           cd 3rdparty/openssl
-          ./Configure ios64-cross no-shared no-tests --prefix="$PWD/_out"
-          make -j4 build_libs
+          export CROSS_TOP="$(xcrun --sdk iphoneos --show-sdk-platform-path)/Developer"
+          export CROSS_SDK="$(basename "$(xcrun --sdk iphoneos --show-sdk-path)")"
+          echo "CROSS_TOP=$CROSS_TOP CROSS_SDK=$CROSS_SDK"
+          ./Configure ios64-cross no-shared no-tests no-legacy --prefix="$PWD/_out"
+          make -j4 libcrypto.a libssl.a
           cp libcrypto.a libssl.a ..
 
       - name: Build Launcher.app
