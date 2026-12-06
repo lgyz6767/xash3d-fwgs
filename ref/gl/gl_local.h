@@ -182,6 +182,8 @@ typedef struct
 // Weak: this object only exists in the gles3compat renderer, so other
 // targets (e.g. ref_gles1) must link without it.
 void GL_InitPostProcessing( void );
+void GL_PostLog( int id, const char *fmt, ... );
+void GL_PostInitDiag( void );
 
 typedef enum
 {

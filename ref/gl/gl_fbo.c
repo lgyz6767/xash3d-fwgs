@@ -225,6 +225,8 @@ static qboolean GL_FBOAvailable( void )
 void GL_CheckRenderTargets( void )
 {
 	int width, height;
+
+	GL_PostInitDiag( );
 	float scale = bound( 0.1f, r_scene_scale.value, 8.0f );
 	qboolean customshader = gEngfuncs.pfnGetCvarFloat( "customshader" ) != 0.0f;
 	qboolean wanted = scale != 1.0f || customshader;
@@ -238,21 +240,23 @@ void GL_CheckRenderTargets( void )
 
 		if( wanted && !GL_FBOAvailable( ))
 			gEngfuncs.Con_Printf( S_WARN "r_scene_scale requires framebuffer objects, which are not supported\n" );
+		GL_PostLog( 1, "GL_CheckRenderTargets: scene_scale changed (%.2f customshader %.0f)",
+			scale, gEngfuncs.pfnGetCvarFloat( "customshader" ));
 	}
 
 	if( !wanted || !GL_FBOAvailable( ))
 	{
-		static qboolean reported;
-		if( !reported )
-		{
-			reported = true;
-			gEngfuncs.Con_Printf( S_WARN "r_scene_scale/post: targets off (wanted %d, fbo %d, GL %d.%d, customshader %.0f)\n",
-				wanted, GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ), glConfig.version_major, glConfig.version_minor,
-				gEngfuncs.pfnGetCvarFloat( "customshader" ));
-		}
+		GL_PostLog( 2, "targets OFF: wanted=%d fbo_ext=%d fbo_available=%d gl=%d.%d customshader=%.0f window=%dx%d",
+			wanted, GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ), GL_FBOAvailable( ),
+			glConfig.version_major, glConfig.version_minor,
+			gEngfuncs.pfnGetCvarFloat( "customshader" ), width, height );
 		GL_FreeRenderTargets();
 		return;
 	}
+
+	GL_PostLog( 3, "targets wanted OK: %dx%d customshader=%.0f gl=%d.%d",
+		width, height, gEngfuncs.pfnGetCvarFloat( "customshader" ),
+		glConfig.version_major, glConfig.version_minor );
 
 	int scene_width = Q_max( 1, Q_rint( width * scale ));
 	int scene_height = Q_max( 1, Q_rint( height * scale ));
@@ -292,10 +296,12 @@ void GL_CheckRenderTargets( void )
 		GL_FreeRenderTargets();
 		tr.targets.failed = true;
 		gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create render targets, rendering directly to the window\n" );
+		GL_PostLog( 4, "target creation FAILED (glGetError 0x%04x)", (unsigned)pglGetError( ));
 		return;
 	}
 
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
+	GL_PostLog( 5, "targets created: scene %dx%d msaa %d err 0x%04x", scene_width, scene_height, samples, (unsigned)pglGetError( ));
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 }
@@ -370,6 +376,7 @@ void GL_BindSceneTarget( void )
 	else
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.scene.fbo );
 
+	GL_PostLog( 7, "scene target bound (msaa %d)", tr.targets.msaa.fbo != 0 );
 	glState.sceneTargetDrawn = true;
 }
 
@@ -401,7 +408,10 @@ void GL_BindScreenTarget( void )
 	const gl_rendertarget_t *screen = &tr.targets.screen;
 
 	if( !GL_RenderTargetsActive( ))
+	{
+		GL_PostLog( 6, "GL_BindScreenTarget: no render targets, drawing straight to window" );
 		return;
+	}
 
 	if( glState.sceneTargetDrawn )
 	{

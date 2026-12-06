@@ -16,6 +16,26 @@ GoldClient-style tunable strength.
 #include "gl_local.h"
 
 #include <stdlib.h> // malloc/free for shader info logs
+#include <stdarg.h>
+
+// one-shot logging helper: every call site prints at most once, so the console
+// stays readable but we can tell exactly how far the chain got
+static unsigned int g_postLogMask = 0;
+
+void GL_PostLog( int id, const char *fmt, ... )
+{
+	char buf[512];
+	va_list ap;
+
+	if( id < 0 || id > 31 || ( g_postLogMask & ( 1u << id )))
+		return;
+
+	g_postLogMask |= ( 1u << id );
+	va_start( ap, fmt );
+	Q_vsnprintf( buf, sizeof( buf ), fmt, ap );
+	va_end( ap );
+	gEngfuncs.Con_Printf( "[post] %s\n", buf );
+}
 
 // Only the desktop GL and GLES3 renderers have a programmable pipeline that can
 // run this post chain.  gles1 (NanoGL) and gles2 (gl-wes) are skipped: they have
@@ -68,6 +88,55 @@ static post_prog_t	g_prog_final;
 static post_prog_t	g_prog_fxaa;
 static post_prog_t	g_prog_copy;
 static post_prog_t	g_prog_ssr;
+
+// dumps every gate the chain has to pass; called once at first frame and again
+// whenever customshader is toggled, so the console always tells us where it died
+static void Post_DumpState( const char *why )
+{
+	GLenum err = pglGetError( );
+
+	gEngfuncs.Con_Printf( "=== post state (%s) ===\n", why );
+	gEngfuncs.Con_Printf( "gl        : %d.%d  ext_fbo=%d  es3=%d\n",
+		glConfig.version_major, glConfig.version_minor,
+		GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ), glConfig.version_major >= 3 );
+	gEngfuncs.Con_Printf( "targets   : active=%d scene=%dx%d msaa=%d screen=%dx%d failed=%d drawn=%d\n",
+		tr.targets.screen.fbo != 0, tr.targets.scene.width, tr.targets.scene.height,
+		tr.targets.msaa.samples, tr.targets.screen.width, tr.targets.screen.height,
+		tr.targets.failed, glState.sceneTargetDrawn );
+	gEngfuncs.Con_Printf( "chain     : customshader=%.0f init=%d supported=%d\n",
+		gEngfuncs.pfnGetCvarFloat( "customshader" ), g_post_init, g_post_supported );
+	gEngfuncs.Con_Printf( "programs  : ssao=%d blur=%d bright=%d final=%d fxaa=%d copy=%d ssr=%d\n",
+		g_prog_ssao.prog, g_prog_blur.prog, g_prog_bright.prog, g_prog_final.prog,
+		g_prog_fxaa.prog, g_prog_copy.prog, g_prog_ssr.prog );
+	gEngfuncs.Con_Printf( "cvars     : ssao=%.2f str=%.2f rad=%.3f bloom=%.2f str=%.2f fxaa=%.2f ssr=%.2f str=%.2f pn=%.2f\n",
+		gEngfuncs.pfnGetCvarFloat( "post_ssao" ), gEngfuncs.pfnGetCvarFloat( "post_ssao_strength" ),
+		gEngfuncs.pfnGetCvarFloat( "post_ssao_radius" ),
+		gEngfuncs.pfnGetCvarFloat( "post_bloom" ), gEngfuncs.pfnGetCvarFloat( "post_bloom_strength" ),
+		gEngfuncs.pfnGetCvarFloat( "post_fxaa" ),
+		gEngfuncs.pfnGetCvarFloat( "post_ssr" ), gEngfuncs.pfnGetCvarFloat( "post_ssr_strength" ),
+		gEngfuncs.pfnGetCvarFloat( "post_pseudonormal" ));
+	gEngfuncs.Con_Printf( "glGetError: 0x%04x\n", (unsigned)err );
+}
+
+void GL_PostInitDiag( void )
+{
+	static qboolean done;
+	static float lastCustom = -1.0f;
+	float cur = gEngfuncs.pfnGetCvarFloat( "customshader" );
+
+	if( !done )
+	{
+		done = true;
+		lastCustom = cur;
+		Post_DumpState( "first frame" );
+	}
+	else if( cur != lastCustom )
+	{
+		lastCustom = cur;
+		Post_DumpState( "customshader changed" );
+	}
+}
+
 
 static const char *g_post_vert =
 	POST_GLSL_HEADER_VERT
@@ -398,7 +467,9 @@ void GL_InitPostProcessing( void )
 	if( !g_prog_ssao.prog || !g_prog_blur.prog || !g_prog_bright.prog || !g_prog_final.prog
 		|| !g_prog_fxaa.prog || !g_prog_copy.prog || !g_prog_ssr.prog )
 	{
-		gEngfuncs.Con_Reportf( S_WARN "gl_post: post-processing shaders failed, disabled\n" );
+		gEngfuncs.Con_Reportf( S_WARN "gl_post: post-processing shaders failed, disabled (ssao %d blur %d bright %d final %d fxaa %d copy %d ssr %d)\n",
+			g_prog_ssao.prog, g_prog_blur.prog, g_prog_bright.prog, g_prog_final.prog,
+			g_prog_fxaa.prog, g_prog_copy.prog, g_prog_ssr.prog );
 		g_post_supported = false;
 	}
 	else
@@ -471,6 +542,10 @@ static void GL_RunPostEffects( void )
 
 	if( !g_post_supported )
 		return;
+
+	GL_PostLog( 13, "passes: ssao=%d bloom=%d fxaa=%d ssr=%d depthTex=%d",
+		wantSSAO, wantBloom, wantFXAA, gEngfuncs.pfnGetCvarFloat( "post_ssr" ) != 0.0f,
+		gEngfuncs.pfnGetCvarFloat( "post_pseudonormal" ) != 0.0f );
 
 	// produce a samplable depth texture for SSAO / SSR
 	{
@@ -664,12 +739,18 @@ qboolean GL_RunPostIfEnabled( void )
 		return false;
 	}
 
+	GL_PostLog( 10, "GL_RunPostIfEnabled reached (customshader on)" );
+
 	if( !g_post_init )
 		GL_InitPostProcessing( );
 
 	if( !g_post_supported )
+	{
+		GL_PostLog( 11, "chain skipped: g_post_supported is false" );
 		return false;
+	}
 
+	GL_PostLog( 12, "running post chain on %dx%d scene target", tr.targets.scene.width, tr.targets.scene.height );
 	GL_RunPostEffects( );
 	return true;
 }
@@ -677,4 +758,5 @@ qboolean GL_RunPostIfEnabled( void )
 #else // !XASH_GLES || XASH_GLES3COMPAT
 // renderer has no programmable pipeline (gles1/gles2): post-processing no-op
 qboolean GL_RunPostIfEnabled( void ) { return false; }
+void GL_PostInitDiag( void ) {}
 #endif
