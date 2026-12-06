@@ -575,6 +575,10 @@ static void R_AddDynamicLights( const msurface_t *surf, float sample_size, int s
 	if( !surf->dlightbits )
 		return;
 
+	qboolean flashOn = gEngfuncs.pfnGetCvarFloat( "flashlight" ) != 0.0f;
+	vec3_t flFwd;
+	if( flashOn ) AngleVectors( RI.rvp.viewangles, flFwd, NULL, NULL );
+
 	mtexinfo_t *tex = surf->texinfo;
 
 	if( FBitSet( tex->flags, TEX_WORLD_LUXELS ))
@@ -618,6 +622,21 @@ static void R_AddDynamicLights( const msurface_t *surf, float sample_size, int s
 		}
 		else VectorMA( origin_l, -dist, surf->plane->normal, impact );
 
+		// slot 0 is reserved for the view-attached flashlight: cut it to a cone
+		float cone = 1.0f;
+		if( flashOn && lnum == 0 && tr.modelviewIdentity )
+		{
+			vec3_t dir;
+			float c, t;
+
+			VectorSubtract( impact, dl->origin, dir );
+			VectorNormalize( dir );
+			c = DotProduct( dir, flFwd );
+			t = ( c - 0.55f ) / 0.37f;          // ~56deg -> ~15deg
+			t = t < 0.0f ? 0.0f : ( t > 1.0f ? 1.0f : t );
+			cone = t * t;
+		}
+
 		float sl = DotProduct( impact, info->lmvecs[0] ) + info->lmvecs[0][3] - info->lightmapmins[0];
 		float tl = DotProduct( impact, info->lmvecs[1] ) + info->lmvecs[1][3] - info->lightmapmins[1];
 
@@ -653,9 +672,11 @@ static void R_AddDynamicLights( const msurface_t *surf, float sample_size, int s
 				{
 					uint *bl = &r_blocklights[(s + (t * smax)) * 3];
 
-					bl[0] += ((int)((rad - dist) * 256) * dl->color.r ) / 256;
-					bl[1] += ((int)((rad - dist) * 256) * dl->color.g ) / 256;
-					bl[2] += ((int)((rad - dist) * 256) * dl->color.b ) / 256;
+					float contrib = ( rad - dist ) * 256 * cone;
+
+					bl[0] += ((int)contrib * dl->color.r ) / 256;
+					bl[1] += ((int)contrib * dl->color.g ) / 256;
+					bl[2] += ((int)contrib * dl->color.b ) / 256;
 				}
 			}
 		}
@@ -1708,6 +1729,25 @@ void R_DrawWaterSurfaces( void )
 
 		for( ; s; s = s->texturechain )
 		{
+			// fresnel tint: grazing angles pick up sky colour and go more opaque
+			if( gEngfuncs.pfnGetCvarFloat( "r_water_reflect" ) != 0.0f && s->plane )
+			{
+				vec3_t dir, toCam;
+				float ndv, fres, a;
+
+				VectorScale( s->plane->normal, s->plane->dist, dir );
+				VectorSubtract( RI.rvp.vieworigin, dir, toCam );
+				VectorNormalize( toCam );
+				ndv = fabs( DotProduct( toCam, s->plane->normal ));
+				fres = 1.0f - ndv;
+				fres = fres * fres * fres;
+
+				a = gp_movevars->wateralpha + fres * 0.35f;
+				if( a > 0.95f ) a = 0.95f;
+
+				pglColor4f( 1.0f - fres * 0.45f, 1.0f - fres * 0.30f, 1.0f - fres * 0.12f, a );
+			}
+
 			EmitWaterPolys( s, false, R_UploadRipples( t ));
 
 			if( Mod_HaveLightmappedWater( ))

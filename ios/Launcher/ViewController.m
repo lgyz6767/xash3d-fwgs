@@ -148,6 +148,7 @@ GNU General Public License for more details.
 
 - (NSInteger)collectionView:(nonnull UICollectionView *)collectionView numberOfItemsInSection:(NSInteger)section {
 	//TODO: alternative for older versions
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 170000
 	if (@available(iOS 17.0, *)) {
 		if (self.games.count == 0)
 		{
@@ -161,6 +162,7 @@ GNU General Public License for more details.
 			self.contentUnavailableConfiguration = nil;
 		}
 	}
+#endif
 	
 	return self.games.count;
 }

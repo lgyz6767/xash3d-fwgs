@@ -15,6 +15,7 @@ GNU General Public License for more details.
 
 #include "common.h"
 #include "client.h"
+#include "cl_tent.h"
 #include "const.h"
 #include "entity_types.h"
 #include "vgui_draw.h"
@@ -81,6 +82,219 @@ static void V_CalcViewRect( void )
 	if( full ) clgame.viewport[1] = 0;
 	else clgame.viewport[1] = ( refState.height - sb_lines - clgame.viewport[3] ) / 2;
 
+}
+
+/*
+===============
+VIEWMODEL SWAY (engine-level, works with any mod)
+
+Weapon "lag" effect: the viewmodel trails behind the view rotation.
+Enable globally via start parameter  -viewmodelswayios 1   (same style as -game)
+or from the console:  viewmodelswayios 1 / 0.
+Also adjustable from console:
+   viewmodelswayios_scale  strength of the lag
+   viewmodelswayios_speed  how fast the weapon catches up
+Reference feel: GoldClient viewmodel_lag_scale/speed, CS1.6 MH Vmodel Lag/Sway.
+===============
+*/
+CVAR_DEFINE_AUTO( viewmodelswayios, "1", 0, "engine-level viewmodel sway (weapon lag): 1=on 0=off" );
+CVAR_DEFINE_AUTO( viewmodelswayios_scale, "0.5", 0, "viewmodel sway strength (how far weapon lags behind view)" );
+CVAR_DEFINE_AUTO( viewmodelswayios_speed, "8.0", 0, "viewmodel sway spring rate (how fast weapon catches up)" );
+
+/*
+===============
+engine-level experimental custom shaders / post-processing switch.
+The renderer (ref/gl/gl_post.c) reads this cvar when presenting the
+scene. Enable globally via start parameter  -customshader 1   (same
+style as -game) or from the console:  customshader 1 / 0.
+===============
+*/
+CVAR_DEFINE_AUTO( customshader, "1", 0, "engine-level experimental custom shaders / post-processing (ref_gl): 1=on 0=off" );
+
+void V_InitCustomShader( void )
+{
+	char buf[16];
+
+	Cvar_RegisterVariable( &customshader );
+
+	// global start parameter: -customshader 1 (same style as -game)
+	if( Sys_GetParmFromCmdLine( "-customshader", buf ))
+		Cvar_DirectSet( &customshader, buf );
+}
+
+
+/*
+===============
+post-processing / lighting settings owned by the engine side.
+
+The ref dll registers its own copies of these cvars, but that registration
+path has proven unreliable on iOS; owning them here guarantees they always
+exist, so the console and the in-game settings panel can drive them.
+===============
+*/
+static const char *v_postCvars[][2] =
+{
+	{ "post_ssao",           "1"    },
+	{ "post_ssao_strength",  "1.2"  },
+	{ "post_ssao_radius",    "0.02" },
+	{ "post_ssr",            "1"    },
+	{ "post_ssr_strength",   "0.75" },
+	{ "post_ssr_maxdist",    "900"  },
+	{ "post_ssr_steps",      "26"   },
+	{ "post_bloom",          "1"    },
+	{ "post_bloom_strength", "0.6"  },
+	{ "post_fxaa",           "1"    },
+	{ "post_pseudonormal",   "1"    },
+};
+
+// one handler for the prefix-less toggles: "ssao", "ssao 0", ...
+static void V_PostFeatureCommand( void )
+{
+	const char *cmd = Cmd_Argv( 0 );
+	const char *cvar = NULL;
+
+	if( !Q_stricmp( cmd, "ssao" ))            cvar = "post_ssao";
+	else if( !Q_stricmp( cmd, "ssr" ))        cvar = "post_ssr";
+	else if( !Q_stricmp( cmd, "bloom" ))      cvar = "post_bloom";
+	else if( !Q_stricmp( cmd, "fxaa" ))       cvar = "post_fxaa";
+	else if( !Q_stricmp( cmd, "postfx" ))     cvar = "customshader";
+	else if( !Q_stricmp( cmd, "sway" ))       cvar = "viewmodelswayios";
+	else if( !Q_stricmp( cmd, "flashlight" )) cvar = "flashlight";
+	else if( !Q_stricmp( cmd, "water" ))      cvar = "r_water_reflect";
+
+	if( !cvar )
+		return;
+
+	if( Cmd_Argc() > 1 )
+		Cvar_Set( cvar, Cmd_Argv( 1 ));
+	else
+		Cvar_SetValue( cvar, Cvar_VariableValue( cvar ) != 0.0f ? 0.0f : 1.0f );
+
+	Con_Printf( "%s = %s\n", cvar, Cvar_VariableString( cvar ));
+}
+
+void V_InitPostSettings( void )
+{
+	int i;
+
+	for( i = 0; i < (int)( sizeof( v_postCvars ) / sizeof( v_postCvars[0] )); i++ )
+		Cvar_Get( v_postCvars[i][0], v_postCvars[i][1], 0, "post-processing" );
+
+	Cvar_Get( "flashlight", "1", 0, "view-attached flashlight dynamic light" );
+	Cvar_Get( "r_water_reflect", "1", 0, "fresnel reflection tint on water surfaces" );
+	Cvar_Get( "r_viewmodel_envshadow", "1", 0, "darken viewmodel when the player is in shadow" );
+
+	Cmd_AddCommand( "ssao", V_PostFeatureCommand, "toggle SSAO" );
+	Cmd_AddCommand( "ssr", V_PostFeatureCommand, "toggle screen space reflections" );
+	Cmd_AddCommand( "bloom", V_PostFeatureCommand, "toggle bloom" );
+	Cmd_AddCommand( "fxaa", V_PostFeatureCommand, "toggle FXAA" );
+	Cmd_AddCommand( "postfx", V_PostFeatureCommand, "toggle the whole post chain" );
+	Cmd_AddCommand( "sway", V_PostFeatureCommand, "toggle viewmodel sway" );
+	Cmd_AddCommand( "flashlight", V_PostFeatureCommand, "toggle the flashlight" );
+	Cmd_AddCommand( "water", V_PostFeatureCommand, "toggle water reflections" );
+}
+
+/*
+===============
+V_UpdateFlashlight - keep a dlight glued to the view.
+
+The ref applies the cone falloff for slot 0, so this stays a cheap
+"Source style" spot light without touching the surface lighting code.
+===============
+*/
+static void V_UpdateFlashlight( void )
+{
+	dlight_t *dl;
+	vec3_t forward, right, up;
+
+	if( Cvar_VariableValue( "flashlight" ) == 0.0f )
+		return;
+
+	dl = CL_AllocDlight( 0 );
+	if( !dl )
+		return;
+
+	AngleVectors( cl.viewangles, forward, right, up );
+	VectorCopy( clgame.viewent.origin, dl->origin );
+	VectorMA( dl->origin, 10.0f, forward, dl->origin );
+	dl->origin[2] += 4.0f;
+
+	dl->radius = 720.0f;
+	dl->color.r = 1.0f;
+	dl->color.g = 0.96f;
+	dl->color.b = 0.86f;
+	dl->die = cl.time + 0.2f;
+	dl->decay = 0.0f;
+}
+
+static vec3_t vsway_lastangles;
+static float  vsway_side = 0.0f;
+static float  vsway_up   = 0.0f;
+
+void V_InitViewModelSway( void )
+{
+	char buf[16];
+
+	Cvar_RegisterVariable( &viewmodelswayios );
+	Cvar_RegisterVariable( &viewmodelswayios_scale );
+	Cvar_RegisterVariable( &viewmodelswayios_speed );
+
+	// global start parameter: -viewmodelswayios 1 (same style as -game)
+	if( Sys_GetParmFromCmdLine( "-viewmodelswayios", buf ))
+		Cvar_DirectSet( &viewmodelswayios, buf );
+}
+
+// apply sway to viewmodel position; call after pfnCalcRefdef each frame
+static void V_ApplyViewModelSway( const ref_params_t *rp )
+{
+	float frametime, scale, speed, k, dyaw, dpitch, targetSide, targetUp;
+	vec3_t forward, right, up;
+
+	if( !viewmodelswayios.value )
+	{
+		vsway_side = vsway_up = 0.0f;
+		VectorCopy( rp->viewangles, vsway_lastangles );
+		return;
+	}
+
+	if( !clgame.viewent.model )
+		return; // no viewmodel drawn
+
+	frametime = host.frametime;
+	if( frametime <= 0.0f )
+		frametime = 0.001f;
+
+	// angular delta since last frame, wrapped to [-180,180]
+	dyaw   = anglemod( rp->viewangles[1] - vsway_lastangles[1] );
+	dpitch = anglemod( rp->viewangles[0] - vsway_lastangles[0] );
+	if( dyaw > 180.0f ) dyaw -= 360.0f;
+	else if( dyaw < -180.0f ) dyaw += 360.0f;
+	if( dpitch > 180.0f ) dpitch -= 360.0f;
+	else if( dpitch < -180.0f ) dpitch += 360.0f;
+	VectorCopy( rp->viewangles, vsway_lastangles );
+
+	scale = viewmodelswayios_scale.value;
+	speed = viewmodelswayios_speed.value;
+	if( speed < 1.0f ) speed = 1.0f;
+
+	// weapon lags against the turn: turning right pushes it left, turning up pushes it down
+	// 0.01 was far too small to see (a few degrees/frame * 0.5 * 0.01 ~= 0.02 units).
+	// Use a per-degree amount in viewmodel units, then clamp so it never looks broken.
+	targetSide = -dyaw   * scale * 0.45f;
+	targetUp   =  dpitch * scale * 0.45f;
+	if( targetSide >  6.0f ) targetSide =  6.0f;
+	if( targetSide < -6.0f ) targetSide = -6.0f;
+	if( targetUp   >  5.0f ) targetUp   =  5.0f;
+	if( targetUp   < -5.0f ) targetUp   = -5.0f;
+
+	k = Q_min( 1.0f, frametime * speed );
+	vsway_side += ( targetSide - vsway_side ) * k;
+	vsway_up   += ( targetUp   - vsway_up   ) * k;
+
+	AngleVectors( rp->viewangles, forward, right, up );
+	clgame.viewent.origin[0] += right[0] * vsway_side + up[0] * vsway_up;
+	clgame.viewent.origin[1] += right[1] * vsway_side + up[1] * vsway_up;
+	clgame.viewent.origin[2] += right[2] * vsway_side + up[2] * vsway_up;
 }
 
 /*
@@ -412,6 +626,11 @@ void V_RenderView( void )
 		// V_SetupViewModel did it only for the model known before this call
 		if( clgame.viewent.model && clgame.viewent.model->type == mod_studio )
 			clgame.viewent.curstate.animtime = cl.local.weaponstarttime;
+
+		// engine-level viewmodel sway (weapon lag), works with any mod
+		if( viewnum == 0 && !CL_IsDevOverviewMode( ))
+			V_ApplyViewModelSway( &rp );
+			V_UpdateFlashlight();
 
 		V_GetRefParams( &rp, &rvp );
 		V_RefApplyOverview( &rvp );

@@ -25,6 +25,10 @@ GNU General Public License for more details.
 #include "pm_local.h"
 #include "multi_emulator.h"
 
+void V_InitViewModelSway( void ); // engine-level weapon sway (cl_view.c)
+void V_InitCustomShader( void ); // engine-level custom-shader switch (cl_view.c)
+void V_InitPostSettings( void ); // post-processing cvars + prefix-less toggles (cl_view.c)
+
 #define CL_CONNECTION_TIMEOUT 15.0f
 #define CL_CONNECTION_RETRIES 5
 #define CL_TEST_RETRIES       5
@@ -3706,6 +3710,13 @@ static void CL_InitLocal( void )
 	Cvar_RegisterVariable( &cl_timeout );
 	Cvar_RegisterVariable( &cl_charset );
 	Cvar_RegisterVariable( &hud_utf8 );
+
+	// engine-level viewmodel sway (weapon lag), any mod; parses -viewmodelswayios
+	V_InitViewModelSway();
+
+	// engine-level experimental custom shaders / post-processing; parses -customshader
+	V_InitCustomShader();
+	V_InitPostSettings();
 
 	Cvar_RegisterVariable( &rcon_address );
 

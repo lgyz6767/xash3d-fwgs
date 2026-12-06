@@ -318,6 +318,50 @@ def configure(conf):
 	# Load compilers early
 	conf.load('xshlib xcompile compiler_c compiler_cxx')
 
+	# iOS cross-build fix for Linux hosts (no macOS/Xcode): waf's platform probe
+	# (`clang -dM -E -`, without -target) misdetects DEST_OS/CPU/BINFMT as the
+	# host, which wrongly triggers force_32bit(). Assert the destination explicitly.
+	if conf.env.IOS:
+		conf.env.DEST_OS = 'darwin'
+		conf.env.DEST_BINFMT = 'mac-o'
+		conf.env.DEST_CPU = 'arm64'
+		# ld64.lld rejects the GNU -Bstatic/-Bdynamic markers waf's gcc.py emits.
+		conf.env.STLIB_MARKER = ''
+		conf.env.SHLIB_MARKER = ''
+		# ld64.lld needs an explicit -platform_version on iOS.
+		for _k in ('LINKFLAGS', 'LINKFLAGS_cshlib', 'LINKFLAGS_cxxshlib'):
+			conf.env.append_unique(_k, ['-Wl,-platform_version,ios,15.0,15.0'])
+		# iOS has no libstdc++.
+		conf.env.append_unique('CXXFLAGS', ['-stdlib=libc++'])
+		conf.env.append_unique('LINKFLAGS', ['-stdlib=libc++'])
+		conf.env.append_unique('LINKFLAGS_cxxshlib', ['-stdlib=libc++'])
+		# GNU ar/ranlib write indexes ld64.lld can't read; use the NDK llvm tools.
+		conf.env.AR = '/home/user/Doubao/chats/38444989039070210/ogg2mp3/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+		conf.env.RANLIB = '/home/user/Doubao/chats/38444989039070210/ogg2mp3/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib'
+		# SDL2 framework + system frameworks: waf emits no -framework on this
+		# Linux cross-build, so add them explicitly.
+		if conf.options.SDL_PATH:
+			import os as _os
+			_sdl_parent = _os.path.dirname(_os.path.abspath(conf.options.SDL_PATH))
+			for _k in ('LINKFLAGS', 'LINKFLAGS_cshlib', 'LINKFLAGS_cxxshlib'):
+				_sdlname = 'SDL3' if conf.options.SDL3 else 'SDL2'
+				conf.env.append_value(_k, ['-F%s' % _sdl_parent, '-framework', _sdlname])
+		# ObjC launcher (ios.m) includes <SDL2/SDL.h>: point the compiler at the
+		# framework Headers, and make the inner SDL2/ prefix resolve.
+		if conf.options.SDL_PATH:
+			_inc = '-I%s' % __import__('os').path.join(__import__('os').path.abspath(conf.options.SDL_PATH), 'Headers')
+			conf.env.append_unique('CFLAGS', [_inc])
+			conf.env.append_unique('CXXFLAGS', [_inc])
+			conf.env.append_unique('OBJCFLAGS', [_inc])
+		for _fw in ('Foundation', 'UIKit', 'QuartzCore', 'GameController',
+				'SystemConfiguration', 'CFNetwork', 'AVFoundation', 'CoreGraphics', 'OpenGLES',
+				'CoreBluetooth', 'CoreHaptics', 'CoreMotion', 'AudioToolbox',
+				'Metal', 'MetalKit', 'CoreText', 'CoreAudio', 'Security',
+				'UserNotifications', 'MediaToolbox', 'VideoToolbox', 'Accelerate', 'ImageIO',
+				'AdSupport', 'AppTrackingTransparency'):
+			for _k in ('LINKFLAGS', 'LINKFLAGS_cshlib', 'LINKFLAGS_cxxshlib'):
+				conf.env.append_value(_k, ['-framework', _fw])
+
 	if not conf.options.WAFCACHE:
 		conf.load('gccdeps')
 

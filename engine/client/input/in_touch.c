@@ -2234,8 +2234,16 @@ static int Touch_ControlsEvent( touchEventType type, int fingerID, float x, floa
 	return true;
 }
 
+extern qboolean UI_SettingsTouch( float x, float y );
+extern void UI_SettingsInit( void );
+
 int IN_TouchEvent( touchEventType type, int fingerID, float x, float y, float dx, float dy )
 {
+	UI_SettingsInit();
+
+	if( type == event_down && UI_SettingsTouch( x, y ))
+		return 1;
+
 	if( ref.rotation & 1 )
 	{
 		// swap x and y and invert y

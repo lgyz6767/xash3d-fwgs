@@ -1,0 +1,63 @@
+name: Build iOS Launcher
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ ios-custom ]
+
+jobs:
+  launcher:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app || sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Cache OpenSSL
+        id: ossl
+        uses: actions/cache@v4
+        with:
+          path: |
+            3rdparty/openssl/libcrypto.a
+            3rdparty/openssl/libssl.a
+          key: ossl-ios-${{ hashFiles('3rdparty/openssl/VERSION.dat') }}
+
+      - name: Build OpenSSL (ios64)
+        if: steps.ossl.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          cd 3rdparty/openssl
+          ./Configure ios64-cross no-shared no-tests no-docs no-apps --prefix="$PWD/_out"
+          make -j4 build_libs
+          cp libcrypto.a libssl.a ..
+
+      - name: Build Launcher.app
+        run: |
+          set -e
+          xcodebuild \
+            -project ios/Launcher.xcodeproj \
+            -scheme Launcher \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/out"
+          ls -la out
+
+      - name: Verify generated Info.plist
+        run: |
+          plutil -p out/Launcher.app/Info.plist | head -40
+
+      - name: Upload Launcher.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Launcher.app
+          path: out/Launcher.app
+          if-no-files-found: error

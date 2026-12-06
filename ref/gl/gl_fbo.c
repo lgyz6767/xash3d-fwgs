@@ -16,7 +16,7 @@ GNU General Public License for more details.
 #include "gl_local.h"
 
 #if !XASH_GLES || !XASH_GL_STATIC
-static void GL_FreeRenderTarget( gl_rendertarget_t *target )
+void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
 	if( target->fbo )
 		pglDeleteFramebuffers( 1, &target->fbo );
@@ -26,6 +26,9 @@ static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 
 	if( target->depth )
 		pglDeleteRenderbuffers( 1, &target->depth );
+
+	if( target->depth_tex )
+		pglDeleteTextures( 1, &target->depth_tex );
 
 	if( target->texnum )
 		GL_FreeTexture( target->texnum );
@@ -48,7 +51,7 @@ static GLuint GL_CreateRenderbuffer( GLenum format, int width, int height, int s
 	return rb;
 }
 
-static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, int width, int height, int samples, rt_flags_t flags )
+qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, int width, int height, int samples, rt_flags_t flags )
 {
 	if( unlikely( samples && FBitSet( flags, RT_COLOR_TEXTURE )))
 	{
@@ -91,10 +94,26 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 
 	if( FBitSet( flags, RT_DEPTH ))
 	{
-		rt->depth = GL_CreateRenderbuffer( GL_DEPTH24_STENCIL8, width, height, samples );
-		pglFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rt->depth );
-		if( glState.stencilEnabled )
-			pglFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rt->depth );
+		if( FBitSet( flags, RT_DEPTH_TEXTURE ))
+		{
+			// depth as a samplable texture (for post-processing / SSAO)
+			pglGenTextures( 1, &rt->depth_tex );
+			pglBindTexture( GL_TEXTURE_2D, rt->depth_tex );
+			pglTexImage2D( GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+			pglFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, rt->depth_tex, 0 );
+			pglBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		else
+		{
+			rt->depth = GL_CreateRenderbuffer( GL_DEPTH24_STENCIL8, width, height, samples );
+			pglFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rt->depth );
+			if( glState.stencilEnabled )
+				pglFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rt->depth );
+		}
 	}
 
 	GLenum status = pglCheckFramebufferStatus( GL_FRAMEBUFFER );
@@ -198,7 +217,8 @@ void GL_CheckRenderTargets( void )
 {
 	int width, height;
 	float scale = bound( 0.1f, r_scene_scale.value, 8.0f );
-	qboolean wanted = scale != 1.0f;
+	qboolean customshader = gEngfuncs.pfnGetCvarFloat( "customshader" ) != 0.0f;
+	qboolean wanted = scale != 1.0f || customshader;
 
 	GL_GetWindowSize( &width, &height );
 
@@ -243,6 +263,9 @@ void GL_CheckRenderTargets( void )
 
 	rt_flags_t scene_flags = RT_COLOR_TEXTURE;
 
+	// depth is attached as a renderbuffer (with stencil) so the 3D scene renders
+	// correctly; a samplable depth texture for post-processing is produced via a
+	// separate depth blit (a depth texture + stencil combo is UNSUPPORTED on llvmpipe)
 	if( !samples )
 		SetBits( scene_flags, RT_DEPTH );
 
@@ -370,17 +393,20 @@ void GL_BindScreenTarget( void )
 		if( tr.targets.msaa.fbo )
 			GL_BlitTarget( &tr.targets.msaa, tr.targets.scene.fbo, 0, 0, tr.targets.scene.width, tr.targets.scene.height, GL_NEAREST );
 
-		if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+		if( !GL_RunPostIfEnabled( ))
 		{
-			GL_BlitTarget( &tr.targets.scene, screen->fbo, 0, 0, screen->width, screen->height, filter );
-		}
-		else
-		{
-			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
-			GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter );
-		}
+			if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+			{
+				GL_BlitTarget( &tr.targets.scene, screen->fbo, 0, 0, screen->width, screen->height, filter );
+			}
+			else
+			{
+				pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+				GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter );
+			}
 
-		glState.sceneTargetDrawn = false;
+			glState.sceneTargetDrawn = false;
+		}
 	}
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );

@@ -894,8 +894,14 @@ static void CL_DrawLoadingOrPaused( int tex )
 	ref.dllFuncs.R_DrawStretchPic( x, y, width, height, 0, 0, 1, 1, tex );
 }
 
+extern void UI_SettingsDraw( void );
+
+extern void UI_SettingsInit( void );
+
 void CL_DrawHUD( int state )
 {
+	UI_SettingsInit();
+
 	if( state == CL_ACTIVE && !cl.video_prepped )
 		state = CL_LOADING;
 
@@ -935,6 +941,8 @@ void CL_DrawHUD( int state )
 		}
 		break;
 	}
+
+	UI_SettingsDraw();
 }
 
 static void CL_ClearUserMessage( char *pszName, int svc_num )

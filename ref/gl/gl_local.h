@@ -178,10 +178,16 @@ typedef struct
 	uint		num_beam_entities;
 } draw_list_t;
 
+// gl_post.c: register post_* cvars and build post-processing programs.
+// Weak: this object only exists in the gles3compat renderer, so other
+// targets (e.g. ref_gles1) must link without it.
+void GL_InitPostProcessing( void );
+
 typedef enum
 {
 	RT_COLOR_TEXTURE = BIT( 0 ), // otherwise a color renderbuffer
 	RT_DEPTH         = BIT( 1 ), // depth, plus stencil when the context has it
+	RT_DEPTH_TEXTURE = BIT( 2 ), // attach depth as a GL_DEPTH_COMPONENT24 texture (samplable for post-processing)
 } rt_flags_t;
 
 // viewmodel is drawn into this fraction of the depth range so it never clips into walls
@@ -191,7 +197,8 @@ typedef struct
 {
 	GLuint fbo;
 	GLuint color; // color renderbuffer, when not RT_COLOR_TEXTURE
-	GLuint depth;
+	GLuint depth; // renderbuffer, when RT_DEPTH
+	GLuint depth_tex; // depth texture, when RT_DEPTH_TEXTURE
 	int texnum;   // color texture, when RT_COLOR_TEXTURE
 	int width;
 	int height;
@@ -352,11 +359,15 @@ void R_ClearDecals( void );
 #if !XASH_GLES || !XASH_GL_STATIC
 void GL_CheckRenderTargets( void );
 void GL_FreeRenderTargets( void );
+void GL_FreeRenderTarget( gl_rendertarget_t *target );
+qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, int width, int height, int samples, rt_flags_t flags );
 void GL_GetSceneTargetSize( int *width, int *height );
 void GL_BindSceneTarget( void );
 void GL_BindScreenTarget( void );
 void GL_BindWindowTarget( void );
 void GL_PresentScreenTarget( void );
+// gl_post.c - experimental custom-shader / post-processing entry
+qboolean GL_RunPostIfEnabled( void );
 #else
 static inline void GL_CheckRenderTargets( void ) { }
 static inline void GL_FreeRenderTargets( void ) { }

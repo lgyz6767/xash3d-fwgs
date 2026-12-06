@@ -1371,6 +1371,8 @@ qboolean R_Init( void )
 	GL_SetDefaults();
 	R_CheckVBO();
 	R_InitImages();
+	if( GL_InitPostProcessing )
+		GL_InitPostProcessing(); // register post_* cvars + build shaders at init
 	R_StudioInit();
 	R_AliasInit();
 	R_ClearDecals();

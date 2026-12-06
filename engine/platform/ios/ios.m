@@ -1,3 +1,4 @@
+
 /*
  ios.m - iOS backend
  Copyright (C) 2016 mittorn
@@ -17,6 +18,16 @@
 #import <AdSupport/AdSupport.h>
 #import <AppTrackingTransparency/AppTrackingTransparency.h>
 #import <UIKit/UIKit.h>
+// Theos/LLVM Linux cross-compile has no compiler-rt (libclang_rt.ios.a), so the
+// libcall emitted for @available() checks is undefined at link time. Provide a
+// semantically equivalent implementation.
+#include <stdint.h>
+int32_t __isPlatformVersionAtLeast( uint32_t platform, uint32_t major, uint32_t minor, uint32_t patch )
+{
+	NSOperatingSystemVersion v = { (NSInteger)major, (NSInteger)minor, (NSInteger)patch };
+	return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:v] ? 1 : 0;
+}
+
 #if XASH_SDL == 2
 #import <SDL2/SDL.h>
 #elif XASH_SDL == 3
@@ -63,7 +74,11 @@ const char *IOS_GetExecDir( void )
 void IOS_PrepareView( void )
 {
 	SDL_SetMainReady();
+#if XASH_SDL == 3
 	SDL_SetiOSEventPump(true);
+#else
+	SDL_iPhoneSetEventPump(SDL_TRUE);
+#endif
 }
 
 char *IOS_GetUDID( void )
@@ -137,6 +152,8 @@ void IOS_Log( const char *text )
 #if XASH_SDL == 2
 #include <SDL.h>
 #include <SDL_syswm.h>
+
+
 
 void IOS_GetWindowInsets( void *window, float insets[4] )
 {

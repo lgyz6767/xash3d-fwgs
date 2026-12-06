@@ -491,6 +491,8 @@ UIWindow *alertWindow;
 - (UIToolbar*)getViewForToolbar {
 	//bar items
 	UIBarButtonItem *startbutton = [[UIBarButtonItem alloc] initWithImage:[UIImage imageNamed:@"play.fill"] style:UIBarButtonItemStylePlain target:self action:@selector(startGame)];
+	UIBarButtonItem *argsbutton = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"slider.horizontal.3"] style:UIBarButtonItemStylePlain target:self action:@selector(displayLaunchArgs)];
+	argsbutton.accessibilityLabel = @"Launch arguments";
 	UIBarButtonItem *settingsbutton = [[UIBarButtonItem alloc] initWithImage:[UIImage imageNamed:@"gear"] style:UIBarButtonItemStylePlain target:self action:@selector(displaySettings)];
 	UIBarButtonItem *title = [[UIBarButtonItem alloc] initWithTitle:self.gameInfo->title style:UIBarButtonItemStylePlain target:nil action:nil];
 	title.customView.userInteractionEnabled = NO;
@@ -498,9 +500,54 @@ UIWindow *alertWindow;
 	self.settingsView = [[GameSettings alloc] initWithGame:self];
 	self.thumbnailToolbar = [[UIToolbar alloc] init];
 	self.thumbnailToolbar.translatesAutoresizingMaskIntoConstraints = NO;
-	[self.thumbnailToolbar setItems:@[startbutton, settingsbutton, title] animated:YES];
+	[self.thumbnailToolbar setItems:@[startbutton, argsbutton, settingsbutton, title] animated:YES];
 	
 	return self.thumbnailToolbar;
+}
+
+
+/*
+displayLaunchArgs - bottom bar entry for per-game launch parameters.
+The string lives in NSUserDefaults under "<gameDir> Launch Args" and is turned
+into argv by runEngine:, so anything the engine accepts (-console, -dev,
+-customshader 1, -width 1280 ...) can be set here without rebuilding.
+*/
+- (void)displayLaunchArgs {
+	NSString *key = [self.gameDir stringByAppendingString:@" Launch Args"];
+	NSString *current = [NSUserDefaults.standardUserDefaults objectForKey:key];
+
+	if (!current)
+		current = @"-log -dev 2";
+
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Launch arguments"
+		message:[NSString stringWithFormat:@"Extra parameters for %@, applied on next start.\nExample: -console -customshader 1", self.gameDir]
+		preferredStyle:UIAlertControllerStyleAlert];
+
+	[alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+		textField.text = current;
+		textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+		textField.autocorrectionType = UITextAutocorrectionTypeNo;
+		textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+		textField.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+	}];
+
+	[alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+		[NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+	}]];
+
+	[alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+
+	[alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+		NSString *text = alert.textFields.firstObject.text;
+		if (text.length)
+			[NSUserDefaults.standardUserDefaults setObject:text forKey:key];
+	}]];
+
+	UIViewController *presenter = UIApplication.sharedApplication.keyWindow.rootViewController;
+	while (presenter.presentedViewController)
+		presenter = presenter.presentedViewController;
+
+	[presenter presentViewController:alert animated:YES completion:nil];
 }
 
 -(void)displaySettings {
