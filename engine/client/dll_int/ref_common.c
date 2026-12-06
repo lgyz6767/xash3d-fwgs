@@ -792,6 +792,22 @@ qboolean R_Init( void )
 
 	R_CollectRendererNames();
 
+#if XASH_REF_GLES3COMPAT_ENABLED
+	// NanoGL (gles1) sits first in the renderer list and therefore always wins the
+	// auto-pick on iOS, but it has no programmable pipeline: post-processing,
+	// custom shaders and per-pixel lighting silently never initialize there.
+	// Try the GL2-on-GLES3 shim first; if it fails the normal fallback chain runs.
+	if( COM_StringEmptyOrNULL( requested_cmdline ) && COM_StringEmptyOrNULL( r_refdll.string )
+		&& !Sys_CheckParm( "-ref" ))
+	{
+		if( R_LoadRenderer( "gles3compat", true ))
+		{
+			success = true;
+			Cvar_DirectSet( &r_refdll, "gles3compat" );
+		}
+	}
+#endif
+
 	// Priority:
 	// 1. Command line `-ref` argument.
 	// 2. `ref_dll` cvar.
@@ -846,6 +862,8 @@ qboolean R_Init( void )
 		Sys_Error( "Can't initialize any renderer. Check your video drivers!\n" );
 		return false;
 	}
+
+	Con_Printf( "Renderer in use: %s\n", r_refdll_loaded.string );
 
 	SCR_Init();
 
