@@ -513,41 +513,120 @@ into argv by runEngine:, so anything the engine accepts (-console, -dev,
 -customshader 1, -width 1280 ...) can be set here without rebuilding.
 */
 - (void)displayLaunchArgs {
+	// UIAlertController is replaced here too: injected jailbreak tweaks that swizzle
+	// UIView background colours crash inside it. Build a plain overlay instead.
 	NSString *key = [self.gameDir stringByAppendingString:@" Launch Args"];
 	NSString *current = [NSUserDefaults.standardUserDefaults objectForKey:key];
 
 	if (!current)
 		current = @"-log -dev 2";
 
-	UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Launch arguments"
-		message:[NSString stringWithFormat:@"Extra parameters for %@, applied on next start.\nExample: -console -customshader 1", self.gameDir]
-		preferredStyle:UIAlertControllerStyleAlert];
+	UIWindow *host = UIApplication.sharedApplication.keyWindow;
 
-	[alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-		textField.text = current;
-		textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-		textField.autocorrectionType = UITextAutocorrectionTypeNo;
-		textField.clearButtonMode = UITextFieldViewModeWhileEditing;
-		textField.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
-	}];
+	if (!host)
+		return;
 
-	[alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+	UIView *panel = [[UIView alloc] init];
+	panel.tag = 98762;
+	panel.translatesAutoresizingMaskIntoConstraints = NO;
+	panel.layer.cornerRadius = 14.0;
+	panel.layer.masksToBounds = YES;
+	panel.layer.backgroundColor = [UIColor colorWithWhite:0.11 alpha:0.97].CGColor;
+	panel.layer.borderWidth = 1.0;
+	panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+
+	UILabel *title = [[UILabel alloc] init];
+	title.text = [NSString stringWithFormat:@"Launch arguments — %@", self.gameDir];
+	title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+	title.textColor = UIColor.whiteColor;
+	title.translatesAutoresizingMaskIntoConstraints = NO;
+
+	UILabel *hint = [[UILabel alloc] init];
+	hint.text = @"Applied on next start. Example: -console -customshader 1";
+	hint.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+	hint.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+	hint.numberOfLines = 0;
+	hint.translatesAutoresizingMaskIntoConstraints = NO;
+
+	UITextField *field = [[UITextField alloc] init];
+	field.text = current;
+	field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+	field.autocorrectionType = UITextAutocorrectionTypeNo;
+	field.clearButtonMode = UITextFieldViewModeWhileEditing;
+	field.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+	field.textColor = UIColor.whiteColor;
+	field.tintColor = UIColor.systemBlueColor;
+	field.translatesAutoresizingMaskIntoConstraints = NO;
+	field.layer.cornerRadius = 8.0;
+	field.layer.masksToBounds = YES;
+	field.layer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
+	field.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 1)];
+	field.leftViewMode = UITextFieldViewModeAlways;
+
+	UIButton *reset = [UIButton buttonWithType:UIButtonTypeSystem];
+	[reset setTitle:@"Reset" forState:UIControlStateNormal];
+	reset.translatesAutoresizingMaskIntoConstraints = NO;
+
+	UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+	[cancel setTitle:@"Cancel" forState:UIControlStateNormal];
+	cancel.translatesAutoresizingMaskIntoConstraints = NO;
+
+	UIButton *save = [UIButton buttonWithType:UIButtonTypeSystem];
+	[save setTitle:@"Save" forState:UIControlStateNormal];
+	save.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+	save.translatesAutoresizingMaskIntoConstraints = NO;
+
+	__weak UIView *weakPanel = panel;
+	[reset addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
 		[NSUserDefaults.standardUserDefaults removeObjectForKey:key];
-	}]];
+		[weakPanel removeFromSuperview];
+	}] forControlEvents:UIControlEventTouchUpInside];
+	[cancel addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
+		[weakPanel removeFromSuperview];
+	}] forControlEvents:UIControlEventTouchUpInside];
+	[save addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) {
+		UITextField *f = (UITextField *)[weakPanel viewWithTag:98763];
+		if (f.text.length)
+			[NSUserDefaults.standardUserDefaults setObject:f.text forKey:key];
+		[weakPanel removeFromSuperview];
+	}] forControlEvents:UIControlEventTouchUpInside];
+	field.tag = 98763;
 
-	[alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+	[panel addSubview:title];
+	[panel addSubview:hint];
+	[panel addSubview:field];
+	[panel addSubview:reset];
+	[panel addSubview:cancel];
+	[panel addSubview:save];
+	[host addSubview:panel];
 
-	[alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-		NSString *text = alert.textFields.firstObject.text;
-		if (text.length)
-			[NSUserDefaults.standardUserDefaults setObject:text forKey:key];
-	}]];
+	[NSLayoutConstraint activateConstraints:@[
+		[panel.centerXAnchor constraintEqualToAnchor:host.centerXAnchor],
+		[panel.centerYAnchor constraintEqualToAnchor:host.centerYAnchor],
+		[panel.widthAnchor constraintEqualToConstant:MIN(host.bounds.size.width - 40.0, 460.0)],
 
-	UIViewController *presenter = UIApplication.sharedApplication.keyWindow.rootViewController;
-	while (presenter.presentedViewController)
-		presenter = presenter.presentedViewController;
+		[title.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16.0],
+		[title.topAnchor constraintEqualToAnchor:panel.topAnchor constant:14.0],
 
-	[presenter presentViewController:alert animated:YES completion:nil];
+		[hint.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+		[hint.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
+		[hint.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:4.0],
+
+		[field.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+		[field.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
+		[field.topAnchor constraintEqualToAnchor:hint.bottomAnchor constant:10.0],
+		[field.heightAnchor constraintEqualToConstant:36.0],
+
+		[save.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
+		[save.topAnchor constraintEqualToAnchor:field.bottomAnchor constant:10.0],
+		[cancel.trailingAnchor constraintEqualToAnchor:save.leadingAnchor constant:-20.0],
+		[cancel.centerYAnchor constraintEqualToAnchor:save.centerYAnchor],
+		[reset.leadingAnchor constraintEqualToAnchor:field.leadingAnchor],
+		[reset.centerYAnchor constraintEqualToAnchor:save.centerYAnchor],
+		[save.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-14.0],
+	]];
+
+	[field becomeFirstResponder];
 }
 
 -(void)displaySettings {

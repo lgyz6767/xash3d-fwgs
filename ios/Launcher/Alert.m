@@ -27,34 +27,50 @@ BOOL showingAlert = NO;
 	if (!alertQueue)
 		alertQueue = [[NSMutableArray alloc] initWithCapacity:2];
 
-	if (showingAlert)
-	{
-		[alertQueue addObject:message];
+	// NOTE: UIAlertController is not usable on jailbroken devices where a tweak
+	// swizzles UIView background colours — presenting one segfaults inside
+	// -[UIView _setBackgroundColor:]. Use a plain banner instead.
+	UIWindow *host = UIApplication.sharedApplication.keyWindow;
+
+	if (!host)
 		return;
-	}
-	
-	UIViewController *vc = [[UIViewController alloc] init];
-	UIWindow *alertWindow;
-	if (@available(iOS 13, *)) {
-		alertWindow = [[UIWindow alloc] initWithWindowScene:UIApplication.sharedApplication.keyWindow.windowScene];
-	} else {
-		alertWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-	}
-	alertWindow.windowLevel = UIWindowLevelAlert + 1.0f;
-	alertWindow.rootViewController = vc;
-	[alertWindow makeKeyAndVisible];
-	
-	UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Error" message:message preferredStyle:UIAlertControllerStyleAlert];
-	UIAlertAction *action = [UIAlertAction actionWithTitle:@"Ok" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action){
-		showingAlert = NO;
-		alertWindow.hidden = YES;
-		[self displayNextAlert];
-	}];
-	
-	[alert addAction:action];
-	[vc presentViewController:alert animated:YES completion:nil];
-	
-	showingAlert = YES;
+
+	UILabel *banner = [[UILabel alloc] init];
+	banner.text = [NSString stringWithFormat:@"  %@  ", message];
+	banner.numberOfLines = 0;
+	banner.textAlignment = NSTextAlignmentCenter;
+	banner.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+	banner.textColor = UIColor.whiteColor;
+	banner.lineBreakMode = NSLineBreakByWordWrapping;
+	banner.translatesAutoresizingMaskIntoConstraints = NO;
+	banner.userInteractionEnabled = YES;
+	banner.tag = 98761;
+
+	UILabel *old = (UILabel *)[host viewWithTag:98761];
+	[old removeFromSuperview];
+
+	[host addSubview:banner];
+
+	[NSLayoutConstraint activateConstraints:@[
+		[banner.centerXAnchor constraintEqualToAnchor:host.centerXAnchor],
+		[banner.topAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.topAnchor constant:12.0],
+		[banner.widthAnchor constraintLessThanOrEqualToAnchor:host.widthAnchor constant:-32.0],
+	]];
+
+	// rounded translucent plate drawn with a layer, never through backgroundColor
+	banner.layer.cornerRadius = 10.0;
+	banner.layer.masksToBounds = YES;
+	banner.layer.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78].CGColor;
+	banner.layer.borderWidth = 1.0;
+	banner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		[UIView animateWithDuration:0.25 animations:^{
+			banner.alpha = 0.0;
+		} completion:^(BOOL finished) {
+			[banner removeFromSuperview];
+		}];
+	});
 }
 
 + (void)displayNextAlert {
