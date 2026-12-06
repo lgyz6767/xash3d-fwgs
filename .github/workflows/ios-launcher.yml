@@ -27,12 +27,24 @@ jobs:
             3rdparty/openssl/libssl.a
           key: ossl-ios-${{ hashFiles('3rdparty/openssl/VERSION.dat') }}
 
+      - name: Fetch OpenSSL source (submodule is update=none)
+        if: steps.ossl.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          if [ ! -f 3rdparty/openssl/Configure ]; then
+            git submodule update --init --depth 1 3rdparty/openssl || {
+              rm -rf 3rdparty/openssl
+              git clone --depth 1 https://github.com/openssl/openssl 3rdparty/openssl
+            }
+          fi
+          ls 3rdparty/openssl/Configure
+
       - name: Build OpenSSL (ios64)
         if: steps.ossl.outputs.cache-hit != 'true'
         run: |
           set -e
           cd 3rdparty/openssl
-          ./Configure ios64-cross no-shared no-tests no-docs no-apps --prefix="$PWD/_out"
+          ./Configure ios64-cross no-shared no-tests --prefix="$PWD/_out"
           make -j4 build_libs
           cp libcrypto.a libssl.a ..
 
